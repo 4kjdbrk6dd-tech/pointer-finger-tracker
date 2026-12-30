@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Live Pointer Finger Tracker</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; background: #000; overflow: hidden; font-family: system-ui, sans-serif; }
+  #video {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%) scaleX(-1);
+    min-width: 100%; min-height: 100%;
+    object-fit: cover;
+  }
+  #overlay {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+  }
+  .start-overlay {
+    position: absolute; inset: 0;
+    background: rgba(0,0,0,0.85);
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    color: #fff; z-index: 50; cursor: pointer;
+    pointer-events: auto;
+    text-align: center; padding: 20px;
+  }
+  .start-overlay h2 { color: #ffd700; font-size: 26px; margin-bottom: 10px; }
+  .status {
+    position: absolute; bottom: 12px; left: 0; right: 0;
+    text-align: center; color: #fff; font-size: 14px;
+    text-shadow: 0 1px 3px #000; z-index: 20; pointer-events: none;
+    background: rgba(0,0,0,0.5); padding: 8px 10px;
+  }
+</style>
+</head>
+<body>
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="overlay"></canvas>
+  <div class="status" id="status">Tap to start</div>
+  <div class="start-overlay" id="startOverlay">
+    <h2>Start Camera</h2>
+    <p>Tracks pointer fingers live<br>(works best in Chrome on desktop)</p>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+  <script>
+    const video = document.getElementById('video');
+    const overlay = document.getElementById('overlay');
+    const ctx = overlay.getContext('2d');
+    const statusEl = document.getElementById('status');
+    const startOverlay = document.getElementById('startOverlay');
+
+    let started = false;
+    let handsReady = false;
+    let lastHands = 0;
+
+    function resize() {
+      overlay.width = window.innerWidth;
+      overlay.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    async function start() {
+      if (started) return;
+      started = true;
+      startOverlay.style.display = 'none';
+      statusEl.textContent = 'Requesting camera…';
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false
+        });
+        video.srcObject = stream;
+        await video.play();
+        statusEl.textContent = 'Camera on — loading hand tracker…';
+        initHands();
+      } catch (err) {
+        statusEl.textContent = 'Camera blocked or failed';
+        startOverlay.style.display = 'flex';
+        started = false;
+      }
+    }
+    startOverlay.addEventListener('click', start);
+    startOverlay.addEventListener('touchstart', start, { passive: true });
+
+    function initHands() {
+      try {
+        const hands = new Hands({
+          locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+        });
+
+        hands.setOptions({
+          maxNumHands: 2,
+          modelComplexity: 0,
+          minDetectionConfidence: 0.3,
+          minTrackingConfidence: 0.25
+        });
+
+        hands.onResults(results => {
+          handsReady = true;
+          ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+          const landmarks = results.multiHandLandmarks || [];
+          lastHands = landmarks.length;
+
+          if (landmarks.length === 0) {
+            statusEl.textContent = 'No hands detected — hold hands up clearly';
+            return;
+          }
+
+          const tips = [];
+          landmarks.forEach((lm, i) => {
+            const tip = lm[8]; // index tip
+            const x = (1 - tip.x) * overlay.width;
+            const y = tip.y * overlay.height;
+            tips.push({ x, y });
+
+            // Big visible marker
+            ctx.beginPath();
+            ctx.arc(x, y, 28, 0, Math.PI * 2);
+            ctx.fillStyle = i === 0 ? 'rgba(255,50,100,0.9)' : 'rgba(50,200,255,0.9)';
+            ctx.fill();
+            ctx.lineWidth = 4;
+            ctx.strokeStyle = '#fff';
+            ctx.stroke();
+
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 18px system-ui';
+            ctx.textAlign = 'center';
+            ctx.fillText('POINTER', x, y - 38);
+          });
+
+          if (tips.length === 2) {
+            ctx.beginPath();
+            ctx.moveTo(tips[0].x, tips[0].y);
+            ctx.lineTo(tips[1].x, tips[1].y);
+            ctx.strokeStyle = '#ffd700';
+            ctx.lineWidth = 5;
+            ctx.setLineDash([10, 8]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            const d = Math.hypot(tips[0].x - tips[1].x, tips[0].y - tips[1].y);
+            statusEl.textContent = `2 pointers · ${Math.round(d)}px apart`;
+          } else {
+            statusEl.textContent = '1 pointer tracked';
+          }
+        });
+
+        const camera = new Camera(video, {
+          onFrame: async () => {
+            await hands.send({ image: video });
+          },
+          width: 640,
+          height: 480
+        });
+        camera.start().then(() => {
+          statusEl.textContent = 'Tracker running — show your hands';
+        }).catch(() => {
+          statusEl.textContent = 'Tracker failed to start (try Chrome desktop)';
+        });
+      } catch (e) {
+        statusEl.textContent = 'Hand tracker error — try desktop Chrome';
+      }
+    }
+  </script>
+</body>
+</html>
